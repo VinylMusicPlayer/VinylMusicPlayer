@@ -52,6 +52,16 @@ public final class MediaSessionCallback extends MediaSessionCompat.Callback {
         final ArrayList<Song> songs = new ArrayList<>();
         int startPosition = 0;
 
+        if (category.equals(BrowsableMediaIDHelper.MEDIA_ID_ARTIST_SHUFFLE)) {
+            // Same as the shuffle action of the artist page: the shuffle mode is turned on
+            final ArrayList<Song> artistSongs = ArtistLoader.getArtist(itemId).getSongs();
+            // The random start position cannot be picked in an empty list
+            if (artistSongs.isEmpty()) {return;}
+            musicService.openQueue(artistSongs, MusicService.RANDOM_START_POSITION_ON_SHUFFLE, true, MusicService.SHUFFLE_MODE_SHUFFLE);
+            musicService.play();
+            return;
+        }
+
         if (category.equals(BrowsableMediaIDHelper.MEDIA_ID_MUSICS_BY_SHUFFLE)) {
             songs.addAll(Discography.getInstance().getAllSongs(null));
             ShuffleHelper.makeShuffleList(songs, -1);
