@@ -43,5 +43,11 @@ public interface Playback {
         void onTrackWentToNext();
 
         void onTrackEnded();
+
+        /**
+         * The playback stopped by itself, without moving to another track (e.g. playback error while paused).
+         * The track has to be reopened before being played again.
+         */
+        void onPlaybackHalted();
     }
 }

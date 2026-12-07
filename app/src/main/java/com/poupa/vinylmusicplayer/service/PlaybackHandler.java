@@ -4,6 +4,7 @@ import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.util.Log;
 
 import androidx.annotation.NonNull;
 
@@ -58,20 +59,53 @@ final class PlaybackHandler extends Handler {
                 break;
 
             case MusicService.TRACK_WENT_TO_NEXT:
+                if (!service.isPlaybackIntended()) {
+                    // The pre-buffered next track has been started after a playback error, while paused
+                    service.getPlayback().pause();
+                }
                 service.setPositionToNextPosition();
                 service.prepareNextImpl();
                 service.notifyChange(MusicService.META_CHANGED);
                 break;
 
-            case MusicService.TRACK_ENDED:
+            case MusicService.TRACK_ENDED: {
+                if (service.isStaleTrackEnd(msg.arg1)) {
+                    // Reported twice (by the player and by the stall detector), and the track has already been replaced
+                    Log.i(MusicService.PLAYBACK_LOG_TAG, "Track ended: ignored, the track has been replaced since");
+                    sendEmptyMessage(MusicService.RELEASE_WAKELOCK);
+                    break;
+                }
                 if (checkPendingQuit(service)) {break;}
 
-                if (service.getRepeatMode() == MusicService.REPEAT_MODE_NONE && service.isLastTrack()) {
+                final boolean endOfQueue = (service.getRepeatMode() == MusicService.REPEAT_MODE_NONE && service.isLastTrack());
+                final boolean playbackIntended = service.isPlaybackIntended();
+                Log.i(MusicService.PLAYBACK_LOG_TAG, "Track ended: endOfQueue=" + endOfQueue + " playbackIntended=" + playbackIntended);
+                if (endOfQueue) {
+                    // pause() also stops a player stuck at the end of the track (see checkPlaybackProgress)
+                    service.pause();
                     service.notifyChange(MusicService.PLAY_STATE_CHANGED);
-                } else {
+                } else if (playbackIntended) {
                     service.playNextSong(false);
+                } else {
+                    // Ended by a playback error while paused: do not start the playback on the user's behalf
+                    service.openNextSongPaused();
                 }
                 sendEmptyMessage(MusicService.RELEASE_WAKELOCK);
+                break;
+            }
+
+            case MusicService.PLAYBACK_HALTED:
+                // The player stopped by itself (playback errors): publish the new state,
+                // otherwise the media session keeps saying "playing" and its clients
+                // (Android Auto, notification, lock screen) show a time running forever
+                Log.i(MusicService.PLAYBACK_LOG_TAG, "Playback halted");
+                service.setPlaybackIntended(false);
+                service.notifyChange(MusicService.PLAY_STATE_CHANGED);
+                sendEmptyMessage(MusicService.RELEASE_WAKELOCK);
+                break;
+
+            case MusicService.CHECK_PLAYBACK_PROGRESS:
+                service.checkPlaybackProgress();
                 break;
 
             case MusicService.RELEASE_WAKELOCK:
