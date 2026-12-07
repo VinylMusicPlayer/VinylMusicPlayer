@@ -1,11 +1,17 @@
 package com.poupa.vinylmusicplayer.discog;
 
+import android.Manifest;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.annotation.VisibleForTesting;
+import androidx.core.content.ContextCompat;
 
 import com.poupa.vinylmusicplayer.App;
 import com.poupa.vinylmusicplayer.discog.tagging.TagExtractor;
@@ -33,7 +39,6 @@ import java.util.HashSet;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
@@ -48,9 +53,14 @@ public class Discography implements MusicServiceEventListener {
     private final DB database = new DB();
     private final MemCache cache = new MemCache();
 
-    private final Map<AbsMusicServiceActivity, Handler> attachedActivitiesAndQueue = new HashMap<>();
+    // The library must be usable without any activity: the app can be started by Android Auto,
+    // a media button or a widget, in which case only the MusicService is running.
+    // Hence the delayed tasks and the change notifications go through this main thread handler,
+    // and not through the handlers of the attached activities.
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Set<AbsMusicServiceActivity> attachedActivities = new HashSet<>(); // accessed on the main thread only
     private static final String TASK_QUEUE_COALESCENCE_TOKEN = "Discography.triggerSyncWithMediaStore";
-    private final Collection<Runnable> changedListeners = new LinkedList<>();
+    private final Collection<Runnable> changedListeners = new LinkedList<>(); // guarded by itself
 
     // TODO This is not a singleton and should not be declared as such
     @NonNull
@@ -59,31 +69,49 @@ public class Discography implements MusicServiceEventListener {
     }
 
     public void addActivity(@NonNull final AbsMusicServiceActivity activity) {
-        if (!attachedActivitiesAndQueue.containsKey(activity)) {
-            attachedActivitiesAndQueue.put(activity, new Handler(activity.getMainLooper()));
-
+        if (attachedActivities.add(activity)) {
             activity.addMusicServiceEventListener(this);
 
-            if (cache.consistencyState == MemCache.ConsistencyState.UNINITIALIZED) {
-                // These operations are IO intensive and may take time, depending on the library size
-                // delay it till UI is availble
-                fetchAllSongs();
+            if (loadFromDatabaseIfNeeded()) {
                 triggerSyncWithMediaStore(false);
             }
         }
     }
 
     public void removeActivity(@NonNull final AbsMusicServiceActivity activity) {
-        if (attachedActivitiesAndQueue.containsKey(activity)) {
+        if (attachedActivities.remove(activity)) {
             activity.removeMusicServiceEventListener(this);
-
-            // Flush the delayed task queue - dont do anything is we are stopping
-            final Handler handler = attachedActivitiesAndQueue.get(activity);
-            Objects.requireNonNull(handler);
-            handler.removeCallbacksAndMessages(TASK_QUEUE_COALESCENCE_TOKEN);
-
-            attachedActivitiesAndQueue.remove(activity);
+            // A pending (delayed) sync is kept: it belongs to the Discography, and can run without UI
         }
+    }
+
+    /**
+     * Load the library from the app database, if not done yet in this process.
+     * Must be called on the main thread, before using the library (the MusicService does it in its onCreate,
+     * so that the queue restoration and the Android Auto browsing see the songs).
+     *
+     * @return true if the library has been loaded by this call
+     */
+    public boolean loadFromDatabaseIfNeeded() {
+        if (getCacheState() != MemCache.ConsistencyState.UNINITIALIZED) {return false;}
+
+        // IO intensive, may take time depending on the library size
+        fetchAllSongs();
+        return true;
+    }
+
+    /**
+     * To be called by the MusicService when the MediaStore content changes.
+     * The attached activities already forward this event (see {@link #onMediaStoreChanged()}),
+     * so this matters only when there is none, e.g. when the app has been started by Android Auto.
+     */
+    public void onMediaStoreChangedFromService() {
+        // attachedActivities is accessed on the main thread only, the caller may be on a worker thread
+        mainHandler.post(() -> {
+            if (attachedActivities.isEmpty()) {
+                triggerSyncWithMediaStore(false);
+            }
+        });
     }
 
     void setCacheState(final MemCache.ConsistencyState value) {
@@ -150,15 +178,21 @@ public class Discography implements MusicServiceEventListener {
             }
         }
 
-        MemCache.ConsistencyState cacheState = getCacheState();
-        // In the case where the Discog is being reset situation, the operation takes time,
-        // and while the cache is being filled up,
-        // correct and existing songs may be considered as orphan
-        // --> incorrectly cleaned from the auxiliary DBs (history, queue, etc)
-        if ((orphanIdsCleaner != null) && (cacheState != MemCache.ConsistencyState.RESETTING)) {
+        if ((orphanIdsCleaner != null) && isOrphanCleanupAllowed(getCacheState())) {
             orphanIdsCleaner.accept(orphanSongIds);
         }
         return songs;
+    }
+
+    /**
+     * Whether songs missing from the cache can be considered as removed from the library.
+     * This is true only once the cache is complete. Before (not loaded yet, being loaded, being reset or synced),
+     * correct and existing songs may be missing from the cache, and would be wrongly cleaned
+     * from the auxiliary DBs (history, queue, etc) - e.g. the whole history when the app was started by Android Auto.
+     */
+    @VisibleForTesting
+    static boolean isOrphanCleanupAllowed(@NonNull final MemCache.ConsistencyState cacheState) {
+        return cacheState == MemCache.ConsistencyState.OK;
     }
 
     @NonNull
@@ -348,24 +382,35 @@ public class Discography implements MusicServiceEventListener {
     }
 
     public void triggerSyncWithMediaStore(boolean reset) {
-        // Pick an attached activity
-        if (attachedActivitiesAndQueue.isEmpty()) {throw new IllegalStateException("No attached activity");}
-        final AbsMusicServiceActivity activity = (AbsMusicServiceActivity)attachedActivitiesAndQueue.keySet().toArray()[0];
-        Objects.requireNonNull(activity);
+        // The sync task has to be started on the main thread
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post(() -> triggerSyncWithMediaStore(reset));
+            return;
+        }
+
+        // Without the read permission, the MediaStore appears empty: syncing would drop the whole library
+        // (and then the history, etc). The sync is triggered again once the permission is granted
+        // (see AbsMusicServiceActivity.onHasPermissionsChanged)
+        if (!canReadMediaStore(App.getInstance().getApplicationContext())) {return;}
 
         if (getCacheState() != MemCache.ConsistencyState.OK) {
             // Prevent reentrance - delay to later
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                final long DELAY = 500L;
-
-                final Handler handler = attachedActivitiesAndQueue.get(activity);
-                Objects.requireNonNull(handler);
-                handler.removeCallbacksAndMessages(TASK_QUEUE_COALESCENCE_TOKEN);
-                handler.postDelayed(() -> triggerSyncWithMediaStore(reset), TASK_QUEUE_COALESCENCE_TOKEN, DELAY);
-            } // else: too bad, just drop the operation. It is unlikely we get there anyway
+            final long DELAY = 500L;
+            mainHandler.removeCallbacksAndMessages(TASK_QUEUE_COALESCENCE_TOKEN);
+            // postAtTime with a token is available on all API levels, unlike postDelayed with a token (API 28)
+            mainHandler.postAtTime(() -> triggerSyncWithMediaStore(reset), TASK_QUEUE_COALESCENCE_TOKEN, SystemClock.uptimeMillis() + DELAY);
         } else {
+            // An attached activity, if any, is used to show the progress. Without one, the sync runs silently
+            final AbsMusicServiceActivity activity = attachedActivities.isEmpty() ? null : attachedActivities.iterator().next();
             (new SyncWithMediaStoreAsyncTask(activity, this, reset)).execute();
         }
+    }
+
+    private static boolean canReadMediaStore(@NonNull final Context context) {
+        final String permission = (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                ? Manifest.permission.READ_MEDIA_AUDIO
+                : Manifest.permission.READ_EXTERNAL_STORAGE;
+        return ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED;
     }
 
     SyncWithMediaStoreAsyncTask.Progress syncWithMediaStore(@NonNull final Consumer<SyncWithMediaStoreAsyncTask.Progress> progressUpdater) {
@@ -446,25 +491,29 @@ public class Discography implements MusicServiceEventListener {
     }
 
     public void addChangedListener(Runnable listener) {
-        changedListeners.add(listener);
+        synchronized (changedListeners) {
+            changedListeners.add(listener);
+        }
     }
 
     public void removeChangedListener(Runnable listener) {
-        attachedActivitiesAndQueue.forEach((activity, handler) -> handler.removeCallbacks(listener));
-        changedListeners.remove(listener);
+        synchronized (changedListeners) {
+            mainHandler.removeCallbacks(listener);
+            changedListeners.remove(listener);
+        }
     }
 
     private void notifyDiscographyChanged() {
-        // Notify the attached activiies to reload the UI content
-        // Since this can be called from a background thread, make it safe by wrapping as an event to main thread
-        attachedActivitiesAndQueue.forEach((activity, handler) -> {
-            // Post as much 1 event per a coalescence period
-            final long COALESCENCE_DELAY = 200L;
+        // Notify the listeners (UI, MusicService for the queue and Android Auto) to reload their content.
+        // Since this can be called from a background thread, make it safe by wrapping as an event to main thread.
+        // Post as much 1 event per a coalescence period
+        final long COALESCENCE_DELAY = 200L;
+        synchronized (changedListeners) {
             for (final Runnable listener : changedListeners) {
-                handler.removeCallbacks(listener);
-                handler.postDelayed(listener, COALESCENCE_DELAY);
+                mainHandler.removeCallbacks(listener);
+                mainHandler.postDelayed(listener, COALESCENCE_DELAY);
             }
-        });
+        }
     }
 
     public void removeSongByPath(@NonNull String... paths) {

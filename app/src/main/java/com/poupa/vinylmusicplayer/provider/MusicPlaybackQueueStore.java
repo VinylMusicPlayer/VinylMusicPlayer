@@ -31,7 +31,9 @@ import com.poupa.vinylmusicplayer.misc.queue.IndexedSong;
 import com.poupa.vinylmusicplayer.model.Song;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -203,11 +205,17 @@ public class MusicPlaybackQueueStore extends SQLiteOpenHelper {
 
 
     @NonNull
-    private ArrayList<IndexedSong> getSongPosition(@Nullable Cursor cursor, @NonNull final ArrayList<Song> songs, @NonNull final ArrayList<Long> removedSongIds) {
+    private static ArrayList<IndexedSong> getSongPosition(@Nullable Cursor cursor, @NonNull final List<Song> songs) {
+        // Match the saved rows and the songs by ID, not by position: a song missing from the library
+        // (removed, or not loaded/synced yet) is absent from the list, and must not shift the following ones
+        final Map<Long, Song> songsById = new HashMap<>();
+        for (final Song song : songs) {
+            songsById.put(song.id, song);
+        }
+
         ArrayList<IndexedSong> queue = new ArrayList<>();
 
         if (cursor != null && cursor.moveToFirst()) {
-            int i = 0;
             int idColumn = cursor.getColumnIndex(BaseColumns._ID);
             int indexColumn = cursor.getColumnIndex(MusicPlaybackColumns.INDEX_IN_QUEUE);
 
@@ -215,13 +223,13 @@ public class MusicPlaybackQueueStore extends SQLiteOpenHelper {
                 long songId = cursor.getLong(idColumn);
                 int songIndex = cursor.getInt(indexColumn);
 
-                if (removedSongIds.contains(songId) || i >= songs.size()) {
+                final Song song = songsById.get(songId);
+                if (song == null) {
                     // Add a place holder song here, to be removed after by the caller
                     // This is done to maintain consistent queue and playing position
                     queue.add(new IndexedSong(Song.EMPTY_SONG, songIndex, IndexedSong.INVALID_INDEX));
                 } else {
-                    queue.add(new IndexedSong(songs.get(i), songIndex, IndexedSong.INVALID_INDEX));
-                    i++;
+                    queue.add(new IndexedSong(song, songIndex, IndexedSong.INVALID_INDEX));
                 }
             } while (cursor.moveToNext());
         }
@@ -235,11 +243,10 @@ public class MusicPlaybackQueueStore extends SQLiteOpenHelper {
                 null, null, null, null, null)) {
             ArrayList<Long> songIds = StoreLoader.getIdsFromCursor(cursor, BaseColumns._ID);
 
-            ArrayList<Long> removedSongIds = new ArrayList<>();
             Discography discography = Discography.getInstance();
-            ArrayList<Song> songs = discography.getSongsFromIdsAndCleanupOrphans(songIds, removedSongIds::addAll);
+            ArrayList<Song> songs = discography.getSongsFromIdsAndCleanupOrphans(songIds, null);
 
-            return getSongPosition(cursor, songs, removedSongIds);
+            return getSongPosition(cursor, songs);
         }
     }
 

@@ -8,6 +8,7 @@ import android.os.AsyncTask;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
+import com.poupa.vinylmusicplayer.App;
 import com.poupa.vinylmusicplayer.R;
 import com.poupa.vinylmusicplayer.ui.activities.base.AbsMusicServiceActivity;
 import com.poupa.vinylmusicplayer.util.MusicUtil;
@@ -24,7 +25,7 @@ class SyncWithMediaStoreAsyncTask extends AsyncTask<Void, SyncWithMediaStoreAsyn
     @NonNull
     private final Context context;
 
-    @NonNull
+    @Nullable // no progress feedback when there is no UI, e.g. when the app has been started by Android Auto
     private final SnackbarUtil snackbar;
 
     private final boolean resetRequested;
@@ -51,10 +52,15 @@ class SyncWithMediaStoreAsyncTask extends AsyncTask<Void, SyncWithMediaStoreAsyn
         }
     }
 
-    SyncWithMediaStoreAsyncTask(@NonNull final AbsMusicServiceActivity containerActivity, @NonNull final Discography discog, final boolean reset) {
+    SyncWithMediaStoreAsyncTask(@Nullable final AbsMusicServiceActivity containerActivity, @NonNull final Discography discog, final boolean reset) {
         discography = discog;
-        context = containerActivity;
-        snackbar = new SnackbarUtil(containerActivity.getSnackBarContainer());
+        if (containerActivity != null) {
+            context = containerActivity;
+            snackbar = new SnackbarUtil(containerActivity.getSnackBarContainer());
+        } else {
+            context = App.getInstance().getApplicationContext();
+            snackbar = null;
+        }
         resetRequested = reset;
     }
 
@@ -100,6 +106,8 @@ class SyncWithMediaStoreAsyncTask extends AsyncTask<Void, SyncWithMediaStoreAsyn
 
     private long startTimeMs = 0L;
     private boolean isUIFeedbackNeeded() {
+        if (snackbar == null) {return false;}
+
         final long UI_VISIBLE_THRESHOLD_MS = 500L;
         final long now = System.currentTimeMillis();
 
