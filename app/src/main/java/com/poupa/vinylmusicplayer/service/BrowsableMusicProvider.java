@@ -269,6 +269,19 @@ public class BrowsableMusicProvider {
         Artist artist = ArtistLoader.getArtist(artistId);
 
         List<MediaBrowserCompat.MediaItem> mediaItems = new ArrayList<>();
+
+        // Shuffle all the songs of the artist, as from the artist page of the app
+        if (!artist.albums.isEmpty()) {
+            mediaItems.add(BrowsableMediaItem.with(mContext)
+                    .path(BrowsableMediaIDHelper.MEDIA_ID_ARTIST_SHUFFLE, artist.getId())
+                    .title(resources.getString(R.string.action_shuffle_artist))
+                    .subTitle(MusicUtil.getArtistInfoString(mContext, artist))
+                    .icon(R.drawable.ic_shuffle_white_24dp)
+                    .asPlayable()
+                    .build()
+            );
+        }
+
         buildMediaItemsFromList(
                 mediaItems,
                 artist.albums,

@@ -16,6 +16,9 @@ public class BrowsableMediaIDHelper {
     static final String MEDIA_ID_MUSICS_BY_ALBUM = "__BY_ALBUM__";
     static final String MEDIA_ID_MUSICS_BY_ARTIST = "__BY_ARTIST__";
     static final String MEDIA_ID_MUSICS_BY_SHUFFLE = "__BY_SHUFFLE__";
+    // Playable item "shuffle the songs of an artist", the music ID being the artist ID.
+    // Not prefixed by MEDIA_ID_MUSICS_BY_ARTIST, as the categories are matched by prefix
+    static final String MEDIA_ID_ARTIST_SHUFFLE = "__ARTIST_SHUFFLE__";
     static final String MEDIA_ID_MUSICS_BY_QUEUE = "__BY_QUEUE__";
 
     private static final String CATEGORY_SEPARATOR = "__/__";
