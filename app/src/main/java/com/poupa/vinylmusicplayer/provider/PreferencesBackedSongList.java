@@ -18,7 +18,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 
 /**
  * Ordered list of songs, backed by a persistent storage
@@ -47,26 +46,18 @@ abstract class SongList {
 
     @NonNull
     public List<? extends Song> asSongs() {
-        ArrayList<Song> result = new ArrayList<>();
-        ArrayList<Long> orphanIds = new ArrayList<>();
-
         // Since the song list is decoupled from Discography, we need to check its content
-        // against the valid songs in discog
-        final Map<Long, Song> availableSongsById = Discography.getInstance().getAllSongsById();
-        for (final Long id : songIds) {
-            final Song matchingSong = availableSongsById.get(id);
-            if (matchingSong != null) {
-                result.add(matchingSong);
-            } else {
-                orphanIds.add(id);
-            }
-        }
-
-        if (!orphanIds.isEmpty()) {
-            songIds.removeAll(orphanIds);
-            save(null);
-        }
-        return result;
+        // against the valid songs in discog.
+        // The songs missing from the discog are removed from the list only once the discog is complete:
+        // before (e.g. app started by Android Auto, library being reset) all the songs would look missing,
+        // and the list would be wiped
+        return Discography.getInstance().getSongsFromIdsAndCleanupOrphans(
+                new ArrayList<>(songIds),
+                (orphanIds) -> {
+                    if (orphanIds.isEmpty()) {return;}
+                    songIds.removeAll(orphanIds);
+                    save(null);
+                });
     }
 }
 
