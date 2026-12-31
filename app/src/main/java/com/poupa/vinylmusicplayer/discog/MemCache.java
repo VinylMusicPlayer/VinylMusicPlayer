@@ -232,6 +232,10 @@ class MemCache {
         }
 
         final Map<Long, AlbumSlice> result = new HashMap<>();
+        if (artists.isEmpty()) {
+            // Keep songs without artist tags in their album without creating an artist.
+            result.put(Artist.EMPTY.id, albumsByArtist.computeIfAbsent(Artist.EMPTY.id, id -> new AlbumSlice()));
+        }
         for (final Artist artist : artists) {
             // Attach to the artists if needed
             if (!albumsByArtist.containsKey(artist.id)) {
